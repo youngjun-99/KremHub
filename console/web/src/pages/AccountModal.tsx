@@ -28,6 +28,7 @@ export function AccountModal({
   const [displayName, setDisplayName] = useState(me.displayName);
   const draft = usePasswordDraft();
   const [sso, setSso] = useState("");
+  const [ssoPassword, setSsoPassword] = useState("");
   useEffect(() => {
     api.authMethods().then((r) => setSso(r.sso)).catch(() => {});
   }, []);
@@ -73,9 +74,10 @@ export function AccountModal({
           onSubmit={run(async () => {
             if (me.sso) {
               await api.unlinkSso();
+              setSsoPassword("");
               return;
             }
-            window.location.assign((await api.linkSso()).url);
+            window.location.assign((await api.linkSso(ssoPassword)).url);
           }, me.sso ? t("accountUpdatedOk") : "")}
         >
           <div className="flex flex-col gap-1">
@@ -88,6 +90,15 @@ export function AccountModal({
                   : t("ssoNotConnectedDesc")}
             </Text>
           </div>
+          {me.hasPassword && !me.sso && (
+            <TextInput
+              type="password"
+              label={t("currentPassword")}
+              value={ssoPassword}
+              onChange={setSsoPassword}
+              autoComplete="current-password"
+            />
+          )}
           {me.hasPassword && (
             <div className="flex justify-end">
               <Button
@@ -95,6 +106,7 @@ export function AccountModal({
                 variant={me.sso ? "secondary" : "primary"}
                 label={me.sso ? t("ssoDisconnect") : t("ssoConnect")}
                 isLoading={busy}
+                isDisabled={!me.sso && !ssoPassword}
               />
             </div>
           )}

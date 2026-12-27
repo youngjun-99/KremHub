@@ -8,7 +8,7 @@ import { PasswordFields, usePasswordDraft } from "./PasswordFields";
 
 /**
  * Full-screen gate shown right after login while must_change_password is set
- * (e.g. the bootstrap admin/admin account). Nothing else is reachable until
+ * (e.g. the initial admin account). Nothing else is reachable until
  * a new password is chosen.
  */
 export function ForcePasswordChange({ user, onDone }: { user: User; onDone: () => void }) {

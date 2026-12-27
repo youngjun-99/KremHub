@@ -3,8 +3,11 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -91,6 +94,13 @@ func oidcConfigFromEnv() (*oidcConfig, error) {
 	return c, nil
 }
 
+// policy sums up who single sign-on lets in as what (session.Manager.SSOPolicy).
+func (c *oidcConfig) policy() string {
+	raw, _ := json.Marshal([]any{c.Issuer, c.ClientID, c.AdminGroups, c.DeveloperGroups}) // strings always marshal
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 func splitList(raw string) []string {
 	var out []string
 	for _, item := range strings.Split(raw, ",") {
@@ -140,6 +150,7 @@ func newOIDCAuth(sm *session.Manager) *oidcAuth {
 	if config == nil {
 		return nil
 	}
+	sm.SSOPolicy = config.policy()
 	return &oidcAuth{config: config, key: sm.DeriveKey(oidcFlowAudience)}
 }
 
@@ -297,7 +308,9 @@ func (h *Handler) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleOIDCLink starts connecting an identity to the signed-in account. It
-// is a POST so another site cannot start it.
+// is a POST so another site cannot start it, and asks for the password: an
+// identity is a lasting way in, which someone at a borrowed browser must not
+// be able to add.
 func (h *Handler) handleOIDCLink(w http.ResponseWriter, r *http.Request) {
 	if h.oidc == nil {
 		writeError(w, http.StatusNotFound, "single sign-on is not configured")
@@ -307,7 +320,17 @@ func (h *Handler) handleOIDCLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "open the console at "+h.oidc.config.url("")+" to connect your account")
 		return
 	}
-	target, err := h.oidc.begin(w, principalFrom(r).User.ID)
+	var req struct {
+		Current string `json:"current"`
+	}
+	if !readJSON(w, r, &req) {
+		return
+	}
+	user := h.confirmPassword(w, r, req.Current)
+	if user == nil {
+		return
+	}
+	target, err := h.oidc.begin(w, user.ID)
 	if err != nil {
 		logrus.Warnf("kremhub console: single sign-on: %v", err)
 		writeError(w, http.StatusBadGateway, h.oidc.config.Name+" did not answer; try again shortly")
@@ -323,6 +346,11 @@ func (h *Handler) handleOIDCUnlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.store.UnlinkIdentities(r.Context(), user.ID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	// Whoever came in through it is signed out; this browser stays.
+	if err := h.sessions.RevokeUserSessions(r.Context(), user.ID, principalFrom(r).Session.ID); err != nil {
 		writeStoreError(w, err)
 		return
 	}
@@ -373,7 +401,7 @@ func (h *Handler) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		fail(identity.Username, code, err)
 		return
 	}
-	p, token, err := h.sessions.Open(r.Context(), user, r.UserAgent(), clientIP(r))
+	p, token, err := h.sessions.OpenSSO(r.Context(), user, r.UserAgent(), clientIP(r))
 	if err != nil {
 		fail(user.Username, ssoFailed, err)
 		return
@@ -396,7 +424,11 @@ func (h *Handler) finishLink(w http.ResponseWriter, r *http.Request, userID stri
 		return
 	}
 	code, outcome := ssoLinked, "success"
-	if err := h.store.LinkIdentity(r.Context(), userID, identity.Issuer, identity.Subject); err != nil {
+	err = h.store.LinkIdentity(r.Context(), userID, identity.Issuer, identity.Subject)
+	if err == nil { // it may have replaced an identity others signed in with
+		err = h.sessions.RevokeUserSessions(r.Context(), userID, p.Session.ID)
+	}
+	if err != nil {
 		code, outcome = ssoFailed, "failure"
 		if errors.Is(err, store.ErrIdentityTaken) {
 			code = ssoIdentityTaken

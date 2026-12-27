@@ -247,7 +247,7 @@ export default function App() {
     setSso(null); // the sign-in page has shown it
     setUser(u);
   }} />;
-  // Bootstrap admin/admin (or any flagged account) must set a new password
+  // The initial admin (or any flagged account) must set a new password
   // before anything else is reachable.
   if (user.mustChangePassword) return <ForcePasswordChange user={user} onDone={refreshMe} />;
 

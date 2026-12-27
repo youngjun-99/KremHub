@@ -66,6 +66,12 @@ func MarkAndSweep(ctx context.Context, storageDriver driver.StorageDriver, regis
 			return fmt.Errorf("unable to convert ManifestService into ManifestEnumerator")
 		}
 
+		// What this repository's manifests have led to so far. markSet cannot
+		// answer that: another repository, or a manifest listing the digest
+		// as a plain layer, may have marked an index entry without following
+		// it, and what the entry refers to would then be swept.
+		visited := make(map[digest.Digest]struct{})
+
 		err = manifestEnumerator.Enumerate(ctx, func(dgst digest.Digest) error {
 			if opts.RemoveUntagged {
 				// fetch all tags where this manifest is the latest one
@@ -96,16 +102,21 @@ func MarkAndSweep(ctx context.Context, storageDriver driver.StorageDriver, regis
 				emit("%s: marking manifest %s ", repoName, dgst)
 			}
 			markSet[dgst] = struct{}{}
+			if _, ok := visited[dgst]; ok {
+				return nil // an index led here already
+			}
+			visited[dgst] = struct{}{}
 
 			return markManifestReferences(dgst, manifestService, ctx, func(d digest.Digest) bool {
-				_, marked := markSet[d]
-				if !marked {
+				if _, marked := markSet[d]; !marked {
 					markSet[d] = struct{}{}
 					if !opts.Quiet {
 						emit("%s: marking blob %s", repoName, d)
 					}
 				}
-				return marked
+				_, seen := visited[d]
+				visited[d] = struct{}{}
+				return seen
 			})
 		})
 
@@ -214,7 +225,8 @@ func unmarkReferencedManifest(manifestArr []ManifestDel, markSet map[digest.Dige
 	return filtered
 }
 
-// markManifestReferences marks the manifest references
+// markManifestReferences marks the manifest references. ingester marks a
+// digest and reports whether this repository's traversal has met it before.
 func markManifestReferences(dgst digest.Digest, manifestService distribution.ManifestService, ctx context.Context, ingester func(digest.Digest) bool) error {
 	manifest, err := manifestService.Get(ctx, dgst)
 	if err != nil {
@@ -224,7 +236,7 @@ func markManifestReferences(dgst digest.Digest, manifestService distribution.Man
 	descriptors := manifest.References()
 	for _, descriptor := range descriptors {
 
-		// do not visit references if already marked
+		// do not visit references twice
 		if ingester(descriptor.Digest) {
 			continue
 		}

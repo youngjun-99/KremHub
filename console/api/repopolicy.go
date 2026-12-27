@@ -209,7 +209,8 @@ func newestFirst(images []*image) []imageView {
 
 // EnforceRepoLimits deletes the oldest images from repositories that exceed
 // their configured limit (per-repo override, else the global default; 0 means
-// unlimited). Images are counted per digest; the digest `latest` points at is
+// unlimited). Images are counted per digest, and the platform images of an
+// index that is there count as part of it; the digest `latest` points at is
 // never deleted. Called by the maintenance loop and the cleanup-now endpoint.
 func (h *Handler) EnforceRepoLimits(ctx context.Context) (int, error) {
 	defaultMax := h.store.GlobalMaxImages(ctx)
@@ -262,42 +263,61 @@ func (h *Handler) enforceRepo(repo string, limit int) (int, error) {
 		return 0, nil
 	}
 
-	deleted := 0
-	remaining := len(images)
+	// An index is useless without the images it lists, tagged or not.
+	children := make(map[string][]string, len(images))
+	keep := make(map[string]bool, len(images)) // digests that must stay
 	for _, img := range images {
-		if remaining <= limit {
-			break
+		if children[img.digest], err = h.registry.children(repo, img.digest); err != nil {
+			return 0, fmt.Errorf("read %s@%s: %w", repo, img.digest, err)
 		}
-		if img.isLatest || img.since.IsZero() {
-			continue // never delete what `latest` points at, nor guess an age
-		}
-		immutable := false
+		// never delete what `latest` points at, nor guess an age
+		keep[img.digest] = img.isLatest || img.since.IsZero()
 		for _, tag := range img.tags {
 			protected, err := h.store.IsTagImmutable(context.Background(), repo, tag)
 			if err != nil {
-				return deleted, fmt.Errorf("check immutable tag %s:%s: %w", repo, tag, err)
+				return 0, fmt.Errorf("check immutable tag %s:%s: %w", repo, tag, err)
 			}
-			if protected {
-				immutable = true
-				break
+			keep[img.digest] = keep[img.digest] || protected
+		}
+	}
+
+	deleted := 0
+	for {
+		// Deleting an index sets its platform images free, so look again
+		// from the oldest after every one.
+		listed := map[string]bool{}
+		for _, img := range images {
+			for _, child := range children[img.digest] {
+				listed[child] = true
 			}
 		}
-		if immutable {
+		count := 0
+		var oldest *image
+		for _, img := range images {
+			if listed[img.digest] {
+				continue
+			}
+			count++
+			if oldest == nil && !keep[img.digest] {
+				oldest = img
+			}
+		}
+		if count <= limit || oldest == nil {
+			return deleted, nil
+		}
+		if err := h.registry.deleteDigest(repo, oldest.digest); err != nil {
+			logrus.Warnf("kremhub: retention delete %s@%s: %v", repo, oldest.digest, err)
+			keep[oldest.digest] = true // it is still there; go on with the next
 			continue
 		}
-		if err := h.registry.deleteDigest(repo, img.digest); err != nil {
-			logrus.Warnf("kremhub: retention delete %s@%s: %v", repo, img.digest, err)
-			continue
-		}
+		images = slices.DeleteFunc(images, func(img *image) bool { return img == oldest })
 		deleted++
 		_ = h.store.CreateAuditLog(context.Background(), &store.AuditLog{
 			Source: store.AuditSourceConsole, Actor: "system:legacy-retention", Action: "retention_manifest_delete",
-			Detail:           fmt.Sprintf("legacy image limit=%d digest=%s tags=%v", limit, img.digest, img.tags),
+			Detail:           fmt.Sprintf("legacy image limit=%d digest=%s tags=%v", limit, oldest.digest, oldest.tags),
 			TargetRepository: repo, Outcome: "success",
 		})
-		registryevents.Emit(registryevents.Event{Type: "retention", Repository: repo, Digest: img.digest, Detail: "deleted"})
-		remaining--
-		logrus.Infof("kremhub: retention removed %s@%s (tags %v, limit %d)", repo, img.digest, img.tags, limit)
+		registryevents.Emit(registryevents.Event{Type: "retention", Repository: repo, Digest: oldest.digest, Detail: "deleted"})
+		logrus.Infof("kremhub: retention removed %s@%s (tags %v, limit %d)", repo, oldest.digest, oldest.tags, limit)
 	}
-	return deleted, nil
 }

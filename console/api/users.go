@@ -15,7 +15,8 @@ import (
 
 const minPasswordLen = 12
 
-func validateConsolePassword(password string) bool {
+// ValidConsolePassword reports whether a password is one the console accepts.
+func ValidConsolePassword(password string) bool {
 	if len(password) < minPasswordLen {
 		return false
 	}
@@ -71,7 +72,7 @@ func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Console passwords are operator-chosen (non-generated), unlike registry secrets.
-	if !validateConsolePassword(req.Password) {
+	if !ValidConsolePassword(req.Password) {
 		writeError(w, http.StatusBadRequest, "password must be at least 12 characters and include upper, lower, number, and symbol")
 		return
 	}
@@ -121,7 +122,7 @@ func (h *Handler) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleUpdateMe lets the logged-in user change their own login id and
-// display name — e.g. renaming a bootstrap admin/admin right after login.
+// display name — e.g. renaming the initial account right after login.
 func (h *Handler) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Username    *string `json:"username"`
@@ -230,6 +231,11 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "cannot delete the last user")
 		return
 	}
+	user, err := h.store.GetUser(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
 	if err := h.store.DeleteUser(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrLastAdmin) {
 			writeError(w, http.StatusConflict, "cannot delete the last admin")
@@ -239,8 +245,30 @@ func (h *Handler) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.sessions.RevokeUserSessions(r.Context(), id, "")
+	kremhubauth.Invalidate(user.Username) // docker logins with this account end too
 	h.recordAudit(r, "", "operator_delete", "", "success", "user="+id)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// confirmPassword checks the password of the signed-in account again, before
+// something a borrowed session must not be able to do. It answers the request
+// and returns nil when the password is wrong. The session may carry an older
+// copy of the account, so this reads it fresh.
+func (h *Handler) confirmPassword(w http.ResponseWriter, r *http.Request, password string) *store.ConsoleUser {
+	user, err := h.store.GetUser(r.Context(), principalFrom(r).User.ID)
+	if err != nil {
+		writeStoreError(w, err)
+		return nil
+	}
+	if user.PasswordHash == "" {
+		writeError(w, http.StatusConflict, "this account signs in through single sign-on and has no password")
+		return nil
+	}
+	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
+		writeError(w, http.StatusForbidden, "current password is incorrect")
+		return nil
+	}
+	return user
 }
 
 func (h *Handler) handleChangeMyPassword(w http.ResponseWriter, r *http.Request) {
@@ -252,11 +280,11 @@ func (h *Handler) handleChangeMyPassword(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	p := principalFrom(r)
-	if bcrypt.CompareHashAndPassword([]byte(p.User.PasswordHash), []byte(req.Current)) != nil {
-		writeError(w, http.StatusForbidden, "current password is incorrect")
+	user := h.confirmPassword(w, r, req.Current)
+	if user == nil {
 		return
 	}
-	if !validateConsolePassword(req.New) {
+	if !ValidConsolePassword(req.New) {
 		writeError(w, http.StatusBadRequest, "password must be at least 12 characters and include upper, lower, number, and symbol")
 		return
 	}
@@ -265,7 +293,11 @@ func (h *Handler) handleChangeMyPassword(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := h.store.UpdateUserPassword(r.Context(), p.User.ID, string(hash)); err != nil {
+	if err := h.store.UpdateUserPassword(r.Context(), user.ID, string(hash), user.PasswordHash); err != nil {
+		if errors.Is(err, store.ErrStalePassword) {
+			writeError(w, http.StatusConflict, "the password was changed somewhere else at the same time; sign in again")
+			return
+		}
 		writeStoreError(w, err)
 		return
 	}
@@ -277,6 +309,6 @@ func (h *Handler) handleChangeMyPassword(w http.ResponseWriter, r *http.Request)
 	// Drop the current session's cached user snapshot too, so the next
 	// request (e.g. /api/auth/me) sees must_change_password cleared.
 	h.sessions.InvalidateUser(p.User.ID)
-	kremhubauth.Invalidate(p.User.Username)
+	kremhubauth.Invalidate(user.Username)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -100,7 +100,11 @@ func oidcHandler(t *testing.T) (*Handler, *store.Store, *fakeIDP) {
 }
 
 func do(h *Handler, method, target string, cookies ...*http.Cookie) *http.Response {
-	r := httptest.NewRequest(method, target, nil)
+	return doWith(h, method, target, "", cookies...)
+}
+
+func doWith(h *Handler, method, target, body string, cookies ...*http.Cookie) *http.Response {
+	r := httptest.NewRequest(method, target, strings.NewReader(body))
 	for _, c := range cookies {
 		r.AddCookie(c)
 	}
@@ -238,15 +242,11 @@ func TestOIDCLinksAPasswordAccount(t *testing.T) {
 	owner := createTestUser(t, s, "yj.ro", store.RoleAdmin)
 	other := createTestUser(t, s, "other", store.RoleAdmin)
 	cookieFor := func(u *store.ConsoleUser) *http.Cookie {
-		_, token, err := h.sessions.Open(ctx, u, "test", "127.0.0.1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return &http.Cookie{Name: CookieName, Value: token}
+		return passwordSession(t, h, u.Username)
 	}
 	idp.claims = jwt.MapClaims{"sub": "u1", "preferred_username": "yj.ro"}
 	link := func(starter, finisher *http.Cookie) string {
-		res := do(h, "POST", "https://console.test/api/auth/oidc/link", starter)
+		res := doWith(h, "POST", "https://console.test/api/auth/oidc/link", `{"current":"Example!Password42"}`, starter)
 		var body struct{ URL string }
 		if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 			t.Fatal(err)

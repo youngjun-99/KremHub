@@ -140,3 +140,51 @@ func TestRevokeUserSessionsKeepsCurrent(t *testing.T) {
 		t.Fatalf("kept session rejected: %v", err)
 	}
 }
+
+func TestSSOSessionsAreShort(t *testing.T) {
+	m, s := testManager(t)
+	ctx := context.Background()
+	m.SSOPolicy = "policy"
+	u := addUser(t, s, "sso", "password")
+	for _, tc := range []struct {
+		open func(context.Context, *store.ConsoleUser, string, string) (*Principal, string, error)
+		age  time.Duration
+		want bool
+	}{
+		{m.OpenSSO, SSOTTL - time.Minute, true},
+		{m.OpenSSO, SSOTTL + time.Minute, false},
+		{func(ctx context.Context, u *store.ConsoleUser, ua, ip string) (*Principal, string, error) {
+			return m.Login(ctx, u.Username, "password", ua, ip)
+		}, SSOTTL + time.Minute, true},
+	} {
+		p, token, err := tc.open(ctx, u, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Session.CreatedAt = time.Now().Add(-tc.age)
+		m.cache.put(p)
+		if _, err := m.Verify(ctx, token); (err == nil) != tc.want {
+			t.Errorf("sso=%q age=%s: %v", p.Session.SSO, tc.age, err)
+		}
+	}
+}
+
+// A sign-in that checked the old password just before it changed must not
+// leave a session behind.
+func TestNoSessionForAPasswordThatHasChanged(t *testing.T) {
+	m, s := testManager(t)
+	ctx := context.Background()
+	u := addUser(t, s, "eve", "password")
+	if err := s.UpdateUserPassword(ctx, u.ID, "new", u.PasswordHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.RevokeUserSessions(ctx, u.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.open(ctx, u, "", "", ""); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("open with the old password: %v", err)
+	}
+	if list, err := s.ListSessionsByUser(ctx, u.ID); err != nil || len(list) != 0 {
+		t.Fatalf("sessions left: %v %v", list, err)
+	}
+}

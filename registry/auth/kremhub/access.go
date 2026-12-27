@@ -325,6 +325,10 @@ func (ac *accessController) authenticateOperator(ctx context.Context, username, 
 	if bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)) != nil {
 		return perm{}, auth.ErrAuthenticationFailure
 	}
+	if user.MustChangePassword {
+		dcontext.GetLogger(ctx).Warnf("kremhub: %q must change its password in the console before it can use the registry", username)
+		return perm{}, auth.ErrAuthenticationFailure
+	}
 	p := perm{pullScope: store.PushScopeAll, pullRepositories: map[string]struct{}{}, pushScope: store.PushScopeNone, pushRepositories: map[string]struct{}{}}
 	if user.Role == store.RoleAdmin || user.Role == store.RoleDeveloper {
 		p.pushScope = store.PushScopeAll

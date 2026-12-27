@@ -265,6 +265,43 @@ func TestDeleteCredentialCascadesPushRepositories(t *testing.T) {
 	}
 }
 
+// Sessions from before migration 0016 do not say whether single sign-on opened
+// them, so those of accounts with an identity end.
+func TestMigrationEndsSessionsThatMayBeSSO(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "console.db")
+	s, err := Open(ctx, SQLite, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := &ConsoleSession{UserID: "linked", ExpiresAt: time.Now().Add(time.Hour)}
+	password := &ConsoleSession{UserID: "password", ExpiresAt: time.Now().Add(time.Hour)}
+	for _, sess := range []*ConsoleSession{linked, password} {
+		if err := s.CreateSession(ctx, sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.LinkIdentity(ctx, "linked", "issuer", "subject"); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{`ALTER TABLE console_session DROP COLUMN sso`, `DELETE FROM schema_migration WHERE version = '0016_console_session_sso.sql'`} {
+		if _, err := s.exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(ctx, SQLite, path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.GetSession(ctx, linked.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session of a linked account: %v", err)
+	}
+	if sess, err := s.GetSession(ctx, password.ID); err != nil || sess.SSO != "" {
+		t.Fatalf("session of a password account: %+v %v", sess, err)
+	}
+}
+
 func TestCredentialPushScopeMigrationPreservesLegacyCanPush(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "legacy.db")
@@ -285,6 +322,11 @@ func TestCredentialPushScopeMigrationPreservesLegacyCanPush(t *testing.T) {
 		`CREATE TABLE credential_pull_repository (
 			credential_id TEXT NOT NULL, repository TEXT NOT NULL, created_at TIMESTAMP WITH TIME ZONE NOT NULL,
 			updated_at TIMESTAMP WITH TIME ZONE NOT NULL, PRIMARY KEY (credential_id, repository))`,
+		`CREATE TABLE console_session (
+			id TEXT PRIMARY KEY, user_id TEXT NOT NULL, last_seen_at TIMESTAMP WITH TIME ZONE NOT NULL,
+			expires_at TIMESTAMP WITH TIME ZONE NOT NULL, revoked_at TIMESTAMP WITH TIME ZONE,
+			user_agent TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMP WITH TIME ZONE NOT NULL, updated_at TIMESTAMP WITH TIME ZONE NOT NULL)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.ExecContext(ctx, statement); err != nil {

@@ -78,8 +78,10 @@ func (h *Handler) handleSetRepositoryQuota(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "limitBytes must be greater than zero")
 		return
 	}
-	if err := registrymaintenance.Pause(r.Context()); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "could not pause registry mutations")
+	pauseCtx, cancel := context.WithTimeout(r.Context(), pauseTimeout)
+	defer cancel()
+	if err := registrymaintenance.Pause(pauseCtx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "the registry is busy with a push or garbage collection, try again later")
 		return
 	}
 	defer registrymaintenance.Resume()
@@ -106,8 +108,10 @@ func (h *Handler) handleDeleteRepositoryQuota(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	if err := registrymaintenance.Pause(r.Context()); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "could not pause registry mutations")
+	pauseCtx, cancel := context.WithTimeout(r.Context(), pauseTimeout)
+	defer cancel()
+	if err := registrymaintenance.Pause(pauseCtx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "the registry is busy with a push or garbage collection, try again later")
 		return
 	}
 	defer registrymaintenance.Resume()

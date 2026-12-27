@@ -16,9 +16,9 @@ import (
 	"github.com/sirupsen/logrus"
 )
 
-// deletePauseTimeout is how long a repository delete waits for running pushes
+// pauseTimeout is how long a repository delete waits for running pushes
 // or a garbage collection before it gives up.
-const deletePauseTimeout = 15 * time.Second
+const pauseTimeout = 15 * time.Second
 
 // handleDeleteRepository removes a whole repository. One that still has images
 // is only removed with withImages=true, so a push that arrived after the
@@ -34,7 +34,7 @@ func (h *Handler) handleDeleteRepository(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	// No push may land between the checks below and the removal.
-	pauseCtx, cancel := context.WithTimeout(r.Context(), deletePauseTimeout)
+	pauseCtx, cancel := context.WithTimeout(r.Context(), pauseTimeout)
 	defer cancel()
 	if err := registrymaintenance.Pause(pauseCtx); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "the registry is busy with a push or garbage collection, try again later")

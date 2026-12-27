@@ -701,6 +701,62 @@ func TestOrphanBlobDeleted(t *testing.T) {
 	}
 }
 
+// One repository lists an image's manifest as a plain layer, which marks its
+// digest without following it. The index in the other repository still needs
+// what that manifest refers to.
+func TestIndexEntryMarkedAsALayerElsewhereKeepsItsLayers(t *testing.T) {
+	for _, names := range [][2]string{{"a-layer", "b-index"}, {"b-layer", "a-index"}, {"same", "same"}} {
+		ctx := dcontext.Background()
+		inmemoryDriver := inmemory.New()
+		registry := createRegistry(t, inmemoryDriver)
+		asLayer, withIndex := makeRepository(t, registry, names[0]), makeRepository(t, registry, names[1])
+
+		image := uploadRandomSchema2Image(t, withIndex)
+		index, err := testutil.MakeManifestList(registry.BlobStatter(), []digest.Digest{image.manifestDigest})
+		if err != nil {
+			t.Fatal(err)
+		}
+		indexDigest, err := makeManifestService(t, withIndex).Put(ctx, index)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := withIndex.Tags(ctx).Tag(ctx, "index", v1.Descriptor{Digest: indexDigest}); err != nil {
+			t.Fatal(err)
+		}
+
+		_, payload, err := image.manifest.Payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := asLayer.Blobs(ctx).Put(ctx, "application/octet-stream", payload); err != nil {
+			t.Fatal(err)
+		}
+		wrapper, err := testutil.MakeSchema2Manifest(asLayer, []digest.Digest{image.manifestDigest})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapperDigest, err := makeManifestService(t, asLayer).Put(ctx, wrapper)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := asLayer.Tags(ctx).Tag(ctx, "wrapper", v1.Descriptor{Digest: wrapperDigest}); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, removeUntagged := range []bool{false, true} {
+			if err := MarkAndSweep(ctx, inmemoryDriver, registry, GCOpts{RemoveUntagged: removeUntagged, Quiet: true}); err != nil {
+				t.Fatal(err)
+			}
+			left := allBlobs(t, registry)
+			for layer := range image.layers {
+				if _, ok := left[layer]; !ok {
+					t.Errorf("%v, untagged=%t: layer %s of an index entry was swept", names, removeUntagged, layer)
+				}
+			}
+		}
+	}
+}
+
 func TestTaggedManifestlistWithUntaggedManifest(t *testing.T) {
 	ctx := dcontext.Background()
 	inmemoryDriver := inmemory.New()
