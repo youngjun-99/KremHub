@@ -66,8 +66,10 @@ func InitOpenTelemetry(ctx context.Context) error {
 	otel.SetTracerProvider(provider)
 	otel.SetErrorHandler(lw)
 
-	pr := propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{})
-	otel.SetTextMapPropagator(pr)
+	// Leave propagation.Baggage out: nothing here reads baggage, and before
+	// otel 1.47 parsing a crafted header takes quadratic time and memory,
+	// which any client could send without signing in.
+	otel.SetTextMapPropagator(propagation.TraceContext{})
 
 	return nil
 }

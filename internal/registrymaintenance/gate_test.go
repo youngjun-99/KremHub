@@ -2,6 +2,7 @@ package registrymaintenance
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -32,6 +33,23 @@ func TestPauseWaitsForActiveAndRejectsNewMutations(t *testing.T) {
 	Resume()
 	if !BeginMutation() {
 		t.Fatal("mutation rejected after resume")
+	}
+	EndMutation()
+}
+
+// One client that never finishes its upload must not keep everyone from pushing.
+func TestPauseGivesUpOnAPushThatNeverEnds(t *testing.T) {
+	defer func(d time.Duration) { drainTimeout = d }(drainTimeout)
+	drainTimeout = 50 * time.Millisecond
+	if !BeginMutation() {
+		t.Fatal("initial mutation rejected")
+	}
+	defer EndMutation()
+	if err := Pause(context.Background()); !errors.Is(err, ErrBusy) {
+		t.Fatalf("pause = %v", err)
+	}
+	if !BeginMutation() {
+		t.Fatal("pushes are still turned away")
 	}
 	EndMutation()
 }

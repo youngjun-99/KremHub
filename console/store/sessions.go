@@ -21,6 +21,7 @@ type ConsoleSession struct {
 	IP         string
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+	SSO        string // the single sign-on policy that let it in; "" for a password
 }
 
 // Active reports whether the session is usable at time t.
@@ -28,7 +29,7 @@ func (s *ConsoleSession) Active(t time.Time) bool {
 	return s.RevokedAt == nil && t.Before(s.ExpiresAt)
 }
 
-const sessionColumns = `id, user_id, last_seen_at, expires_at, revoked_at, user_agent, ip, created_at, updated_at`
+const sessionColumns = `id, user_id, last_seen_at, expires_at, revoked_at, user_agent, ip, created_at, updated_at, sso`
 
 func scanSession(row interface{ Scan(...any) error }) (*ConsoleSession, error) {
 	var (
@@ -36,7 +37,7 @@ func scanSession(row interface{ Scan(...any) error }) (*ConsoleSession, error) {
 		lastSeenAt, expiresAt, revokedAt, createdAt, updatedAt timestamp
 	)
 	if err := row.Scan(&sess.ID, &sess.UserID, &lastSeenAt, &expiresAt,
-		&revokedAt, &sess.UserAgent, &sess.IP, &createdAt, &updatedAt); err != nil {
+		&revokedAt, &sess.UserAgent, &sess.IP, &createdAt, &updatedAt, &sess.SSO); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -61,10 +62,10 @@ func (s *Store) CreateSession(ctx context.Context, sess *ConsoleSession) error {
 	sess.LastSeenAt = now
 	sess.ExpiresAt = sess.ExpiresAt.UTC()
 	_, err := s.exec(ctx, `INSERT INTO console_session
-		(id, user_id, last_seen_at, expires_at, revoked_at, user_agent, ip, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(id, user_id, last_seen_at, expires_at, revoked_at, user_agent, ip, created_at, updated_at, sso)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sess.ID, sess.UserID, sess.LastSeenAt, sess.ExpiresAt,
-		nullTime(sess.RevokedAt), sess.UserAgent, sess.IP, sess.CreatedAt, sess.UpdatedAt)
+		nullTime(sess.RevokedAt), sess.UserAgent, sess.IP, sess.CreatedAt, sess.UpdatedAt, sess.SSO)
 	return err
 }
 

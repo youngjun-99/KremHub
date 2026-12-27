@@ -323,7 +323,7 @@ export const api = {
     req<{ user: User }>("POST", "/api/auth/login", { username, password }),
   /** sso is the provider's name, or "" when single sign-on is off */
   authMethods: () => req<{ sso: string }>("GET", "/api/auth/methods"),
-  linkSso: () => req<{ url: string }>("POST", "/api/auth/oidc/link"),
+  linkSso: (current: string) => req<{ url: string }>("POST", "/api/auth/oidc/link", { current }),
   unlinkSso: () => req<{ ok: boolean }>("DELETE", "/api/auth/oidc/link"),
   logout: () => req<{ ok: boolean }>("POST", "/api/auth/logout"),
   me: () => req<{ user: User }>("GET", "/api/auth/me"),

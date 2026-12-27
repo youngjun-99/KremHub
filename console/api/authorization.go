@@ -10,6 +10,9 @@ type routeSpec struct {
 	Pattern string
 	Public  bool
 	Roles   []store.Role
+	// Pending routes also work while the account still has to change its
+	// password; everything else waits for that.
+	Pending bool
 }
 
 func allOperators() []store.Role {
@@ -51,6 +54,10 @@ func (h *Handler) authorize(spec routeSpec, next http.HandlerFunc) http.HandlerF
 		}
 		if !roleAllowed(p.User.Role, spec.Roles) {
 			writeError(w, http.StatusForbidden, "forbidden for role "+string(p.User.Role))
+			return
+		}
+		if p.User.MustChangePassword && !spec.Pending {
+			writeError(w, http.StatusForbidden, "change your password first")
 			return
 		}
 		next(w, r.WithContext(contextWithPrincipal(r.Context(), p)))

@@ -116,7 +116,7 @@ services:
       - "5001:5001"   # console (UI + /api)
     environment:
       KREMHUB_ADMIN_USER: admin
-      KREMHUB_ADMIN_PASSWORD: admin   # change it right after first login
+      # KREMHUB_ADMIN_PASSWORD: ...   # without it, a random one is written to the log
     volumes:
       - kremhub:/var/lib/registry
 volumes:
@@ -125,6 +125,7 @@ volumes:
 
 ```bash
 docker compose up -d
+docker compose logs kremhub | grep "initial account"   # the first password
 open http://localhost:5001        # console (registry API: :5000)
 ```
 
@@ -166,7 +167,7 @@ cd console/web && npm ci && npm run build && cd ../..
 
 go build -o bin/registry ./cmd/registry
 KREMHUB_SQLITE_PATH=/tmp/console.db \
-KREMHUB_ADMIN_USER=admin KREMHUB_ADMIN_PASSWORD=admin1234 \
+KREMHUB_ADMIN_USER=admin KREMHUB_ADMIN_PASSWORD='Local-Admin-1234' \
   ./bin/registry serve cmd/registry/config-dev.yml
 ```
 
@@ -179,7 +180,7 @@ For UI work run `cd console/web && npm run dev` — vite proxies `/api` to `:500
 | `KREMHUB_DATABASE_URL` | database server URL: `mysql://…` selects MySQL, anything else PostgreSQL | (unset → sqlite) |
 | `KREMHUB_SQLITE_PATH` | sqlite fallback path | `/var/lib/registry/console.db` |
 | `KREMHUB_ADMIN_USER` | initial console admin id (first boot only) | `admin` |
-| `KREMHUB_ADMIN_PASSWORD` | initial admin password. If unset, the account starts as `admin/admin` and the console **forces a password change on first login** | `admin` |
+| `KREMHUB_ADMIN_PASSWORD` | initial admin password (first boot only). If unset, a random one is written to the log. That one, and one the console would not accept (12+ characters with upper, lower, number and symbol), **must be changed on first login**; until then neither the console nor `docker login` works with it | (random, in the log) |
 | `KREMHUB_JWT_SECRET` | console session JWT signing key | (generated, kept in DB) |
 | `KREMHUB_CONSOLE_ADDR` | console listen address | `:5001` |
 | `KREMHUB_REGISTRY_HOST` | registry address the console shows in `docker login`/`pull` snippets and copied image references; set it when clients reach the registry through another host or port (reverse proxy) | the console's hostname + the registry listen port |
@@ -252,9 +253,12 @@ KREMHUB_OIDC_DEVELOPER_GROUPS: developers  # both are comma-separated
 ```
 
 - Someone in one of those groups gets a console account on first sign-in. Its role follows the
-  groups on every sign-in, and access ends when no group matches.
+  groups on every sign-in, and access ends when no group matches. A single sign-on session
+  lasts at most 8 hours, so someone removed from the groups is out by then. Changing the
+  issuer, client or groups, or turning single sign-on off, ends such sessions at once.
 - An existing password account is never taken over by a matching username. Its owner signs in
-  with the password once and connects under **My account → Single sign-on**. Its role stays
+  with the password once and connects under **My account → Single sign-on**, confirming the
+  password again. Its role stays
   what the console says.
 - Single sign-on is for the console only. `docker login` keeps using registry secrets.
 
@@ -441,7 +445,7 @@ services:
       - "5001:5001"   # 콘솔 (UI + /api)
     environment:
       KREMHUB_ADMIN_USER: admin
-      KREMHUB_ADMIN_PASSWORD: admin   # 첫 로그인 직후 변경 권장
+      # KREMHUB_ADMIN_PASSWORD: ...   # 없으면 임의의 비밀번호를 만들어 로그에 남긴다
     volumes:
       - kremhub:/var/lib/registry
 volumes:
@@ -450,6 +454,7 @@ volumes:
 
 ```bash
 docker compose up -d
+docker compose logs kremhub | grep "initial account"   # 첫 비밀번호
 open http://localhost:5001        # 콘솔 (registry API: :5000)
 ```
 
@@ -488,7 +493,7 @@ cd console/web && npm ci && npm run build && cd ../..
 
 go build -o bin/registry ./cmd/registry
 KREMHUB_SQLITE_PATH=/tmp/console.db \
-KREMHUB_ADMIN_USER=admin KREMHUB_ADMIN_PASSWORD=admin1234 \
+KREMHUB_ADMIN_USER=admin KREMHUB_ADMIN_PASSWORD='Local-Admin-1234' \
   ./bin/registry serve cmd/registry/config-dev.yml
 ```
 
@@ -501,7 +506,7 @@ UI 개발은 `cd console/web && npm run dev` — vite가 `/api`는 `:5001`로, `
 | `KREMHUB_DATABASE_URL` | DB 서버 접속 URL. `mysql://…`이면 MySQL, 그 외는 postgres | (없음 → sqlite) |
 | `KREMHUB_SQLITE_PATH` | sqlite 폴백 파일 경로 | `/var/lib/registry/console.db` |
 | `KREMHUB_ADMIN_USER` | 최초 기동 시 생성할 콘솔 관리자 id | `admin` |
-| `KREMHUB_ADMIN_PASSWORD` | 초기 관리자 비밀번호. 미설정 시 `admin/admin`으로 시작하고 **첫 로그인 때 비밀번호 변경을 강제** | `admin` |
+| `KREMHUB_ADMIN_PASSWORD` | 초기 관리자 비밀번호(최초 기동에만). 없으면 임의로 만들어 로그에 남긴다. 임의로 만든 비밀번호와 콘솔 기준(12자 이상, 대문자·소문자·숫자·기호)에 못 미치는 비밀번호는 **첫 로그인 때 바꿔야 하고**, 그 전에는 콘솔도 `docker login`도 쓸 수 없다 | (임의 생성, 로그에 표시) |
 | `KREMHUB_JWT_SECRET` | 콘솔 세션 JWT 서명키 | (생성 후 DB 보관) |
 | `KREMHUB_CONSOLE_ADDR` | 콘솔 리슨 주소 | `:5001` |
 | `KREMHUB_REGISTRY_HOST` | 콘솔의 `docker login`/`pull` 예시와 복사되는 이미지 주소에 쓰는 레지스트리 주소. 리버스 프록시처럼 클라이언트가 다른 호스트·포트로 접속할 때 지정 | 콘솔 호스트명 + 레지스트리 리슨 포트 |
@@ -568,9 +573,11 @@ KREMHUB_OIDC_DEVELOPER_GROUPS: developers  # 둘 다 쉼표로 구분
 ```
 
 - 위 그룹에 속한 사람은 처음 로그인할 때 콘솔 계정이 생긴다. 역할은 로그인할 때마다 그룹을 따르고,
-  해당하는 그룹이 없어지면 접근이 끊긴다.
+  해당하는 그룹이 없어지면 접근이 끊긴다. 통합 로그인으로 연 세션은 길어도 8시간 뒤 끝나므로
+  그룹에서 빠진 사람은 늦어도 그때 접근이 끊긴다. issuer, 클라이언트, 그룹 설정을 바꾸거나
+  통합 로그인을 끄면 그 전에 연 세션은 바로 끝난다.
 - 아이디가 같다고 기존 비밀번호 계정을 넘겨주지 않는다. 비밀번호로 한 번 로그인한 뒤
-  **내 계정 → 통합 로그인**에서 연결한다. 이 계정의 역할은 콘솔에서 정한 그대로다.
+  **내 계정 → 통합 로그인**에서 비밀번호를 다시 확인하고 연결한다. 이 계정의 역할은 콘솔에서 정한 그대로다.
 - 통합 로그인은 콘솔에만 적용된다. `docker login`은 계속 레지스트리 시크릿을 쓴다.
 
 ## Dotgan에서 업그레이드

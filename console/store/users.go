@@ -25,6 +25,9 @@ func (r Role) Valid() bool {
 
 var ErrLastAdmin = errors.New("store: cannot remove the last admin")
 
+// ErrStalePassword means the password changed after the caller checked it.
+var ErrStalePassword = errors.New("store: the password has changed in the meantime")
+
 // ConsoleUser is a console login account. Passwords are operator-chosen
 // (non-generated), stored as bcrypt.
 type ConsoleUser struct {
@@ -198,15 +201,22 @@ func (s *Store) UpdateUserDisplayName(ctx context.Context, id, displayName strin
 }
 
 // UpdateUserPassword replaces the bcrypt hash and clears must_change_password.
-func (s *Store) UpdateUserPassword(ctx context.Context, id, passwordHash string) error {
+// checkedHash is the hash the caller verified the current password against; if
+// another one is stored by now, the update fails with ErrStalePassword.
+func (s *Store) UpdateUserPassword(ctx context.Context, id, passwordHash, checkedHash string) error {
 	now := utcNow()
 	res, err := s.exec(ctx, `UPDATE console_user
-		SET password_hash = ?, must_change_password = ?, password_changed_at = ?, updated_at = ? WHERE id = ?`,
-		passwordHash, false, now, now, id)
+		SET password_hash = ?, must_change_password = ?, password_changed_at = ?, updated_at = ? WHERE id = ? AND password_hash = ?`,
+		passwordHash, false, now, now, id, checkedHash)
 	if err != nil {
 		return err
 	}
-	return requireRowAffected(res)
+	if err := requireRowAffected(res); errors.Is(err, ErrNotFound) {
+		return ErrStalePassword
+	} else if err != nil {
+		return err
+	}
+	return nil
 }
 
 // DeleteUser removes a console user and their sessions.

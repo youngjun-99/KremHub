@@ -275,6 +275,27 @@ func TestOperatorRolesEnforceRegistryPushAndPull(t *testing.T) {
 	}
 }
 
+// The first account's password is only good for changing it.
+func TestOperatorWhoMustChangeThePasswordHasNoRegistryAccess(t *testing.T) {
+	ac, s := testController(t)
+	ctx := context.Background()
+	hash, _ := bcrypt.GenerateFromPassword([]byte("first-password"), bcrypt.MinCost)
+	u := &store.ConsoleUser{Username: "admin", Role: store.RoleAdmin, PasswordHash: string(hash), MustChangePassword: true}
+	if err := s.CreateUser(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ac.Authorized(request("admin", "first-password"), pullAccess("org/image")); err == nil {
+		t.Fatal("pulled with a password that has to be changed")
+	}
+	changed, _ := bcrypt.GenerateFromPassword([]byte("second-password"), bcrypt.MinCost)
+	if err := s.UpdateUserPassword(ctx, u.ID, string(changed), u.PasswordHash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ac.Authorized(request("admin", "second-password"), pushAccess("org/image")); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCacheHitAndInvalidate(t *testing.T) {
 	ac, s := testController(t)
 	cred := addCredential(t, s, "ci", "pw", true, true)

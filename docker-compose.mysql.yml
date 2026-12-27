@@ -19,6 +19,7 @@ services:
       # e.g. ?tls=true for a server that requires TLS.
       KREMHUB_DATABASE_URL: mysql://kremhub:${MYSQL_PASSWORD:-kremhub}@mysql:3306/kremhub
       # 최초 기동 시 콘솔 관리자 계정. 이후에는 무시된다.
+      # ADMIN_PASSWORD가 없으면 임의의 비밀번호를 만들어 로그에 남긴다.
       KREMHUB_ADMIN_USER: ${ADMIN_USER:-admin}
       KREMHUB_ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     volumes:

@@ -209,8 +209,8 @@ func TestConsolePasswordPolicy(t *testing.T) {
 		{"NoNumber!Password", false},
 		{"NoSymbolPassword42", false},
 	} {
-		if got := validateConsolePassword(tc.password); got != tc.valid {
-			t.Errorf("validateConsolePassword(%q)=%t want %t", tc.password, got, tc.valid)
+		if got := ValidConsolePassword(tc.password); got != tc.valid {
+			t.Errorf("ValidConsolePassword(%q)=%t want %t", tc.password, got, tc.valid)
 		}
 	}
 }

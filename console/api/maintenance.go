@@ -139,7 +139,7 @@ func (j *maintenanceJobs) runGC(id string) {
 	}
 	if !run.DryRun {
 		if err := registrymaintenance.Pause(ctx); err != nil {
-			finish("failed", "could not pause registry mutations")
+			finish("failed", "could not pause pushes: "+err.Error())
 			return
 		}
 		defer registrymaintenance.Resume()

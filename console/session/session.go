@@ -42,6 +42,10 @@ const (
 	// AbsoluteTTL caps a session's total lifetime regardless of activity and
 	// bounds the JWT/cookie lifetime.
 	AbsoluteTTL = 30 * 24 * time.Hour
+	// SSOTTL is AbsoluteTTL for a session single sign-on opened. The console
+	// only hears about a removed account or group when someone signs in, so
+	// this is how long a removal can take to reach it.
+	SSOTTL = 8 * time.Hour
 
 	settingIdleMinutes = "session_idle_minutes"
 
@@ -68,6 +72,21 @@ type Manager struct {
 	secret    []byte
 	cache     *principalCache
 	idleNanos atomic.Int64 // configurable sliding-expiry window
+
+	// SSOPolicy sums up who single sign-on lets in as what, "" when it is
+	// off. Sessions opened under another policy are over. Set before use.
+	SSOPolicy string
+}
+
+// end is when a session is over however much it is used.
+func (m *Manager) end(sess *store.ConsoleSession) time.Time {
+	switch sess.SSO {
+	case "":
+		return sess.CreatedAt.Add(AbsoluteTTL)
+	case m.SSOPolicy:
+		return sess.CreatedAt.Add(SSOTTL)
+	}
+	return time.Time{}
 }
 
 // NewManager builds a Manager, resolving the JWT secret from the environment
@@ -147,19 +166,34 @@ func (m *Manager) Login(ctx context.Context, username, password, userAgent, ip s
 		return nil, "", ErrUnauthorized
 	}
 
-	return m.Open(ctx, user, userAgent, ip)
+	return m.open(ctx, user, "", userAgent, ip)
 }
 
-// Open starts a session for a user who has already proved who they are, by
-// password or through the single sign-on provider.
-func (m *Manager) Open(ctx context.Context, user *store.ConsoleUser, userAgent, ip string) (*Principal, string, error) {
+// OpenSSO starts a session for a user the single sign-on provider vouched for.
+func (m *Manager) OpenSSO(ctx context.Context, user *store.ConsoleUser, userAgent, ip string) (*Principal, string, error) {
+	return m.open(ctx, user, m.SSOPolicy, userAgent, ip)
+}
+
+// open starts a session for user, as it was when it proved who it is.
+func (m *Manager) open(ctx context.Context, user *store.ConsoleUser, sso, userAgent, ip string) (*Principal, string, error) {
 	sess := &store.ConsoleSession{
+		SSO:       sso,
 		UserID:    user.ID,
 		ExpiresAt: time.Now().UTC().Add(m.IdleTTL()),
 		UserAgent: userAgent,
 		IP:        ip,
 	}
 	if err := m.store.CreateSession(ctx, sess); err != nil {
+		return nil, "", err
+	}
+
+	// A password change ends the sessions there are. If one came between the
+	// check and this session, it has missed it.
+	if current, err := m.store.GetUser(ctx, user.ID); err != nil || current.PasswordHash != user.PasswordHash {
+		_ = m.store.RevokeSession(ctx, sess.ID)
+		if err == nil || errors.Is(err, store.ErrNotFound) {
+			err = ErrUnauthorized
+		}
 		return nil, "", err
 	}
 
@@ -207,14 +241,14 @@ func (m *Manager) Verify(ctx context.Context, token string) (*Principal, error) 
 	}
 
 	now := time.Now().UTC()
-	if !p.Session.Active(now) || now.After(p.Session.CreatedAt.Add(AbsoluteTTL)) {
+	if !p.Session.Active(now) || now.After(m.end(p.Session)) {
 		m.cache.evict(claims.ID)
 		return nil, ErrUnauthorized
 	}
 
 	if now.Sub(p.Session.LastSeenAt) > touchInterval {
 		expires := now.Add(m.IdleTTL())
-		if cap := p.Session.CreatedAt.Add(AbsoluteTTL); expires.After(cap) {
+		if cap := m.end(p.Session); expires.After(cap) {
 			expires = cap
 		}
 		p.Session.LastSeenAt = now
